@@ -69,7 +69,7 @@ class MaildirProvider(BaseTemplatePlugin, BaseProvider):
 
     api_version = 1  # the plugin API this was written against (core's PLUGIN_API_VERSION)
     requires_core = ">=1.0.0,<2"  # the oaken-core versions it works with
-    version: ClassVar[str] = "0.2.0"  # 0.1.0 was the oaken-mail plugin API version (pull); 0.2.0 is the port to oaken-core
+    version: ClassVar[str] = "0.2.1"  # 0.1.0 was the oaken-mail plugin API version (pull); 0.2.0 is the port to oaken-core
     tags: ClassVar[tuple[str, ...]] = ("mail",)
     icon: ClassVar[str] = "bi-mailbox"  # mail kept in folders on this machine
     config_model = MaildirConfig
