@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: Apache-2.0
+# Lint and tests, with everything pinned. Dependabot updates the actions; update UV_EXCLUDE_NEWER and the oaken-core ref by hand.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    env:
+      UV_FROZEN: "1"  # install exactly what uv.lock says, never re-resolve
+      UV_EXCLUDE_NEWER: "2026-12-15T00:00:00Z"  # the build backend (hatchling) is not in uv.lock: take no release after this date
+    defaults:
+      run:
+        working-directory: oaken-plugins
+    steps:
+      # [tool.uv.sources] expects oaken-core beside this repository, so check the two out side by side.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: oaken-plugins
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dfoulks1/oaken-core
+          ref: 7d8b10d4378042dc35ec8ffbdcd16cc379f4ed84 # v1.0.0
+          path: oaken-core
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known  # the newest uv whose checksum ships inside the pinned action
+          require-checksums: true
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - run: uv sync --all-extras  # without the extras, the imap, smtp and HTML tests skip themselves
+      - run: uv run --no-sync ruff check
+      - run: uv run --no-sync pytest
