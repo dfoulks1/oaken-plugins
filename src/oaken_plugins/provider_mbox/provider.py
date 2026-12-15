@@ -3,8 +3,8 @@
 message to Intake.
 
 Each message goes in as raw RFC 822 bytes (base64 in JSON, so 8-bit headers and bodies are not altered) with ``format = "rfc822"`` and a key
-that names the instance, the folder and the sha256 of the message (without Thunderbird's status and tag headers, which change when it is
-read or tagged), so Intake splits it, a dedupe triager drops a repeat and the ``mail``
+that names the instance, the folder and the sha256 of the message (without the headers mail clients keep read, flagged and tagged marks in:
+``reader.CLIENT_HEADERS``), so Intake splits it, a dedupe triager drops a repeat and the ``mail``
 ingestor stores it. Nothing here parses mail beyond finding where each message starts, and nothing is ever written to the files.
 
 The cursor is per folder: a byte offset and a hash of the bytes just before it. An mbox only grows until the mail client compacts it
@@ -78,6 +78,8 @@ def _count(path: Path, max_bytes: int) -> tuple[int, int, int]:
     """(messages, expunged, too big) in one whole file."""
     total = gone = big = 0
     for m in reader.messages(path, 0, path.stat().st_size, max_bytes):
+        if m.internal:
+            continue
         total, gone, big = total + 1, gone + (not m.too_big and m.expunged), big + m.too_big
     return total, gone, big
 
@@ -226,7 +228,7 @@ class MboxProvider(BaseTemplatePlugin, BaseProvider):
                         big += 1
                     elif m.expunged:
                         gone += 1
-                    elif m.data.strip():
+                    elif m.data.strip() and not m.internal:
                         digest, whole = reader.identity(m.data), reader.digest(m.data)
                         if await self._seen(digest):
                             pass

@@ -20,8 +20,48 @@ MOZ_EXPUNGED = 0x0008  # Thunderbird's nsMsgMessageFlags::Expunged: deleted, not
 NOT_MAIL = {".msf", ".dat", ".json", ".sqlite", ".html", ".htm", ".txt", ".js", ".log", ".bak", ".db", ".wal", ".mab", ".rdf", ".xml", ".ini"}
 TRASH_JUNK = {"trash", "deleted items", "deleted messages", "deleted", "junk", "spam", "junk e-mail", "junk email", "bulk mail"}
 _STATUS = re.compile(rb"^x-mozilla-status:[ \t]*([0-9a-f]{1,8})[ \t]*\r?$", re.IGNORECASE | re.MULTILINE)
-# What Thunderbird rewrites in place when a message is read, flagged or tagged: its own notes about the message, not part of it.
-_MOZ_HEADERS = re.compile(rb"^x-mozilla-(?:status2?|keys):[^\n]*\n", re.IGNORECASE | re.MULTILINE)
+
+# Mail clients keep their own notes about a message (read, flagged, tagged, its number in the folder) in its header, and rewrite them in the
+# mbox file when the owner reads, flags or tags it. They are not part of the message, so ``identity`` leaves them out: otherwise every such
+# change would make an old message look new. Checked against each client's source in December 2026.
+#
+# To support another client, add a line with the header fields it rewrites, and a case to ``STATUS_CHANGES`` in the tests. Case does not
+# matter; a trailing ``*`` means every field that begins so. List only what the client itself writes: two messages that differ in nothing
+# but these fields count as one, and the second is not submitted.
+CLIENT_HEADERS: dict[str, tuple[str, ...]] = {
+    # read, flagged, deleted and similar (Status, Status2); tags (Keys)
+    "Thunderbird, SeaMonkey": ("X-Mozilla-Status", "X-Mozilla-Status2", "X-Mozilla-Keys"),
+    # read and old (Status); answered and flagged (X-Status); mutt's own label (X-Label); sizes it works out again on each write
+    "mutt, NeoMutt": ("Status", "X-Status", "X-Label", "Content-Length", "Lines"),
+    # read and old
+    "mailx (BSD mail)": ("Status",),
+    # scripts that edit an mbox with the standard library's ``mailbox``
+    "Python's mailbox module": ("Status", "X-Status"),
+    # both use UW's c-client library: flags, keywords, the message's UID, and the folder's UID counter and keyword list (X-IMAP, X-IMAPbase)
+    "Alpine and Pine, UW-IMAP": ("Status", "X-Status", "X-Keywords", "X-UID", "X-IMAP", "X-IMAPbase"),
+    # an IMAP server that keeps mbox files: the same fields as UW-IMAP, and the size of the body
+    "Dovecot": ("Status", "X-Status", "X-Keywords", "X-UID", "X-IMAP", "X-IMAPbase", "Content-Length"),
+    # X-Evolution holds the UID and flags; X-Evolution-Source and others say where the message came from
+    "Evolution": ("Status", "X-Status", "X-Evolution*"),
+    # X-VM-v5-Data (attributes), X-VM-Labels, X-VM-Bookmark and more; several run over many lines
+    "Emacs VM": ("X-VM-*", "Content-Length"),
+    # X-RMAIL-ATTRIBUTES and X-RMAIL-KEYWORDS
+    "Emacs Rmail": ("X-RMAIL-*",),
+}
+
+
+def _field(name: str) -> bytes:
+    return re.escape(name.removesuffix("*")).encode() + (rb"[^:\s]*" if name.endswith("*") else b"")
+
+
+_CLIENT_HEADERS = re.compile(  # each such field, with the continuation lines that follow it
+    rb"^(?:" + b"|".join(_field(n) for n in sorted({n for names in CLIENT_HEADERS.values() for n in names})) + rb"):[^\n]*\n(?:[ \t][^\n]*\n)*",
+    re.IGNORECASE | re.MULTILINE,
+)
+# UW-IMAP, Pine and Alpine keep a folder's UID counter in a made-up first message. Dovecot knows it by X-IMAP alone; the subject is asked for
+# too, so that no real message is left out.
+_INTERNAL = (re.compile(rb"^x-imap:[ \t]*[0-9]+[ \t]+[0-9]+", re.IGNORECASE | re.MULTILINE),
+             re.compile(rb"^subject:[ \t]*DON'T DELETE THIS MESSAGE -- FOLDER INTERNAL DATA[ \t]*\r?$", re.IGNORECASE | re.MULTILINE))  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -35,6 +75,14 @@ class Message:
     @property
     def expunged(self) -> bool:
         return expunged(self.data)
+
+    @property
+    def internal(self) -> bool:
+        """Whether it is the mail software's own first message (``FOLDER INTERNAL DATA``), not mail."""
+        if self.start != 0:
+            return False
+        head = self.data[: _head_end(self.data)]
+        return all(p.search(head) for p in _INTERNAL)
 
 
 def _head_end(data: bytes) -> int:
@@ -140,7 +188,7 @@ def digest(data: bytes) -> str:
 
 
 def identity(data: bytes) -> str:
-    """The digest of the message without Thunderbird's status and tag headers, so reading, flagging or tagging it does not make it
-    another message."""
+    """The digest of the message without the headers mail clients keep their own notes in (``CLIENT_HEADERS``), so reading, flagging or
+    tagging it does not make it another message."""
     end = _head_end(data)
-    return digest(_MOZ_HEADERS.sub(b"", data[:end]) + data[end:])
+    return digest(_CLIENT_HEADERS.sub(b"", data[:end]) + data[end:])
