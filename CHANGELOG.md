@@ -7,6 +7,8 @@
   `X-Keywords` and others), so mail without a Message-ID was stored twice. `CLIENT_HEADERS` in `provider_mbox/reader.py` lists them for
   Thunderbird, mutt, mailx, Alpine, UW-IMAP, Dovecot, Evolution and Emacs, and is the place to add another client. Records kept by 0.2.0 are
   still recognised. The `FOLDER INTERNAL DATA` message that UW-IMAP and Alpine put first in a folder is no longer taken for mail.
+- **Maildir** (`provider.maildir` 0.2.1): a `new/` or `cur/` that is a symbolic link is no longer read. It was followed when the other of the
+  two was a real folder, so the provider could submit files from outside the Maildir it was given.
 
 ## 1.0.0
 

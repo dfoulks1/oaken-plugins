@@ -268,6 +268,19 @@ def test_tmp_dotfiles_and_symlinks_are_never_read(tmp_path: Path, root: Path) ->
     assert [m.uniq for m in tree.messages(root)] == ["1700000001.M1P1.host"]
 
 
+@pytest.mark.parametrize("linked", ["new", "cur"])
+def test_a_linked_new_or_cur_is_never_listed(tmp_path: Path, linked: str) -> None:
+    elsewhere = maildir(tmp_path / "Elsewhere")
+    drop(elsewhere, 5, linked)
+    real = "cur" if linked == "new" else "new"
+    box = tmp_path / "Box"
+    (box / real).mkdir(parents=True)
+    (box / linked).symlink_to(elsewhere / linked)  # the other one is real, so this is still a Maildir
+    drop(box, 1, real)
+    assert list(tree.folders(box)) == ["INBOX"]
+    assert [m.uniq for m in tree.messages(box)] == ["1700000001.M1P1.host"]
+
+
 def test_a_file_swapped_for_a_link_or_grown_after_the_listing_is_not_read(tmp_path: Path, root: Path) -> None:
     p = drop(root, 1)
     assert tree.read(p, 1 << 20) == mail(1)

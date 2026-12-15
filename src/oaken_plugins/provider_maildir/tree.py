@@ -87,9 +87,12 @@ def to_sync(found: dict[str, Path], include: list[str], exclude: list[str]) -> d
 
 
 def messages(folder: Path) -> list[Message]:
-    """The messages in ``new/`` and ``cur/``, oldest first. A file name seen twice (mid-move from new/ to cur/) counts once."""
+    """The messages in ``new/`` and ``cur/``, oldest first. A file name seen twice (mid-move from new/ to cur/) counts once.
+    A ``new/`` or ``cur/`` that is itself a link is left out, like any other link."""
     seen: dict[str, Message] = {}
     for sub in MAIL_DIRS:
+        if not _real_dir(folder / sub):
+            continue
         try:
             with os.scandir(folder / sub) as it:
                 entries = list(it)
