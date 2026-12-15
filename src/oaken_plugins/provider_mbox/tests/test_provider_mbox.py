@@ -163,6 +163,77 @@ async def test_a_compacted_folder_is_read_again_and_submits_only_what_is_new(cor
     assert job.status == "succeeded" and len(SUBMITTED) == 4 and await stored(core) == 4  # 5 only; 2 is not handed over again
 
 
+@pytest.mark.parametrize("has_id", [True, False])
+async def test_a_message_read_or_tagged_in_thunderbird_is_not_handed_over_again(core: Core, root: Path, has_id: bool) -> None:
+    def inbox(status: str, keys: str) -> bytes:
+        msg = mail(1, status=status).replace(b"X-Mozilla-Status", f"X-Mozilla-Keys: {keys:<20}\nX-Mozilla-Status".encode())
+        return framed(msg if has_id else msg.replace(b"Message-ID: <m1@acme.test>\n", b""))
+
+    write(root / "Inbox", inbox("0000", ""))
+    await sync(core)
+    sent, kept = len(SUBMITTED), await stored(core)
+    write(root / "Inbox", inbox("0001", "$label1"))  # rewritten in place: the same size, so the anchor changes and the file is read again
+    await sync(core)
+    assert len(SUBMITTED) == sent and await stored(core) == kept
+
+
+STATUS_CHANGES = {  # what a client writes before and after the owner reads, flags, tags or files a message
+    "mutt": ("Status: O\nContent-Length: 9\nLines: 1\n", "Status: RO\nX-Status: F\nX-Label: todo\nContent-Length: 10\nLines: 2\n"),
+    "alpine": ("Status: O\nX-Status: \nX-Keywords:\nX-UID: 1\n", "Status: RO\nX-Status: A\nX-Keywords: $Label1\nX-UID: 7\n"),
+    "dovecot": ("X-IMAPbase: 1700000000 0000000001\nX-UID: 1\n", "X-IMAPbase: 1700000000 0000000009 todo\nX-UID: 1\nStatus: RO\nContent-Length: 10\n"),
+    "evolution": ("X-Evolution: 00000001-0000\n", "X-Evolution: 00000001-0011\nX-Evolution-Source: local\n"),
+    "emacs-vm": ("X-VM-v5-Data: ([t nil]\n\tnil)\n", "X-VM-v5-Data: ([nil t]\n\t(todo)\n\tnil)\nX-VM-Labels: (todo)\n"),  # folded
+    "rmail": ("X-RMAIL-ATTRIBUTES: ------U-\n", "X-RMAIL-ATTRIBUTES: --------\nX-RMAIL-KEYWORDS: todo\n"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("client", STATUS_CHANGES)
+async def test_a_status_change_by_any_listed_client_is_not_new_mail(core: Core, root: Path, client: str) -> None:
+    before, after = STATUS_CHANGES[client]
+    plain = mail(1).replace(b"Message-ID: <m1@acme.test>\n", b"")  # with no Message-ID nothing later would catch the repeat
+    write(root / "Inbox", framed(before.encode() + plain))
+    await sync(core)
+    sent, kept = len(SUBMITTED), await stored(core)
+    write(root / "Inbox", framed(after.encode() + plain))
+    await sync(core)
+    assert len(SUBMITTED) == sent and await stored(core) == kept
+
+
+INTERNAL = (b"Date: Tue, 03 Nov 2026 10:00:00 +0000\nFrom: Mail System Internal Data <MAILER-DAEMON@x.test>\n"
+            b"Subject: DON'T DELETE THIS MESSAGE -- FOLDER INTERNAL DATA\nX-IMAP: 1700000000 0000000002\nStatus: RO\n\n"
+            b"This text is part of the internal format of your mail folder, and is not\na real message.\n")  # fmt: skip
+
+
+async def test_the_folder_internal_data_message_is_not_mail(core: Core, root: Path) -> None:
+    write(root / "Inbox", framed(INTERNAL, mail(1)))
+    await sync(core)
+    assert await subjects(core) == {"Message 1", "Message 3"}  # 3 is in Inbox/Lists
+    assert (await core.client.call("local.check", {}, CLI)).output.messages == 2  # type: ignore[union-attr]
+
+
+def test_only_the_real_internal_message_is_taken_for_one(tmp_path: Path) -> None:
+    def flags(*messages: bytes) -> list[bool]:
+        box = write(tmp_path / "x", framed(*messages))
+        return [m.internal for m in reader.messages(box, 0, box.stat().st_size, 10**6)]
+
+    assert flags(INTERNAL, mail(1)) == [True, False]
+    assert flags(mail(1), INTERNAL) == [False, False]  # it is only ever the first: anywhere else somebody sent it
+    assert flags(INTERNAL.replace(b"X-IMAP: 1700000000 0000000002\n", b"")) == [False]  # the subject alone is not enough
+    assert flags(INTERNAL.replace(b"DON'T DELETE THIS MESSAGE", b"Hello")) == [False]  # nor is the header alone
+
+
+async def test_mail_recorded_by_1_0_0_is_not_handed_over_again(core: Core, root: Path) -> None:
+    old = mail(1, status="0001")
+    write(root / "Inbox", framed(old))
+    provider = core.host.get("provider", "local")
+    await provider._saw(reader.digest(old))  # what 0.2.0 recorded: the hash of every byte
+    await sync(core)
+    assert "Message 1" not in await subjects(core)
+    write(root / "Inbox", framed(mail(1, status="0005")))  # and from now on a flag change is not new mail either
+    await sync(core)
+    assert "Message 1" not in await subjects(core)
+
+
 async def test_a_file_cut_shorter_than_the_cursor_is_read_again(core: Core, root: Path) -> None:
     write(root / "Inbox", framed(mail(1), mail(2), mail(6, body="x" * 5000)))
     await sync(core)
@@ -279,6 +350,22 @@ def test_expunged_reads_only_the_header() -> None:
     assert reader.expunged(b"X-Mozilla-Status: 0008\nSubject: a\n\nbody")
     assert not reader.expunged(b"Subject: a\n\nX-Mozilla-Status: 0008\n")  # in the body: not a flag
     assert not reader.expunged(b"X-Mozilla-Status: zz\n\nbody") and not reader.expunged(b"Subject: a\n\nb")
+
+
+@pytest.mark.parametrize("nl", [b"\n", b"\r\n"])
+def test_identity_ignores_only_the_headers_clients_write(nl: bytes) -> None:
+    def msg(*head: bytes, body: bytes = b"body") -> bytes:
+        return nl.join((*head, b"", body, b""))
+
+    plain = reader.identity(msg(b"Subject: a"))
+    assert reader.identity(msg(b"X-Mozilla-Status: 0001", b"X-Mozilla-Status2: 00000000", b"Subject: a", b"X-Mozilla-Keys: $label1   ")) == plain
+    assert plain == reader.digest(msg(b"Subject: a"))  # mail with none of them keeps the digest it had
+    assert reader.identity(msg(b"Subject: b")) != plain
+    assert reader.identity(msg(b"Subject: a", b"status: RO", b"X-VM-v5-Data: (a", b"\tb)")) == plain  # any case, and folded lines go too
+    for other in (b"X-Status-Page: up", b"Status-Code: 1", b"X-Spam-Status: No", b"X-UIDL: 1"):  # a whole name is matched, not a part of it
+        assert reader.identity(msg(b"Subject: a", other)) != plain
+    in_body = [reader.identity(msg(b"Subject: a", body=b"X-Mozilla-Status: " + n)) for n in (b"0000", b"0001")]
+    assert in_body[0] != in_body[1]  # in the body it is text, not a flag
 
 
 def test_the_config_has_a_path_and_nothing_else_unknown() -> None:

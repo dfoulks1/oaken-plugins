@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **mbox** (`provider.mbox` 0.2.1): a message read, flagged or tagged in a mail client is no longer submitted again when its folder is reread.
+  The digest that recognises a message included the headers clients keep such marks in and rewrite in place (`X-Mozilla-Status`, `Status`,
+  `X-Keywords` and others), so mail without a Message-ID was stored twice. `CLIENT_HEADERS` in `provider_mbox/reader.py` lists them for
+  Thunderbird, mutt, mailx, Alpine, UW-IMAP, Dovecot, Evolution and Emacs, and is the place to add another client. Records kept by 0.2.0 are
+  still recognised. The `FOLDER INTERNAL DATA` message that UW-IMAP and Alpine put first in a folder is no longer taken for mail.
+
 ## 1.0.0
 
 The first release of oaken-plugins, for oaken-core 1.0.0 or later in 1.x (`requires_core = ">=1.0.0,<2"`). Each plugin carries its own version.
