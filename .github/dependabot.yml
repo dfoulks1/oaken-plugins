@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Keeps the action pins in workflows/ current, one grouped pull request a month.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 4
+    groups:
+      actions:
+        patterns: ["*"]
