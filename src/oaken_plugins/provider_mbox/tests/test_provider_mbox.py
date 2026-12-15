@@ -163,6 +163,32 @@ async def test_a_compacted_folder_is_read_again_and_submits_only_what_is_new(cor
     assert job.status == "succeeded" and len(SUBMITTED) == 4 and await stored(core) == 4  # 5 only; 2 is not handed over again
 
 
+@pytest.mark.parametrize("has_id", [True, False])
+async def test_a_message_read_or_tagged_in_thunderbird_is_not_handed_over_again(core: Core, root: Path, has_id: bool) -> None:
+    def inbox(status: str, keys: str) -> bytes:
+        msg = mail(1, status=status).replace(b"X-Mozilla-Status", f"X-Mozilla-Keys: {keys:<20}\nX-Mozilla-Status".encode())
+        return framed(msg if has_id else msg.replace(b"Message-ID: <m1@acme.test>\n", b""))
+
+    write(root / "Inbox", inbox("0000", ""))
+    await sync(core)
+    sent, kept = len(SUBMITTED), await stored(core)
+    write(root / "Inbox", inbox("0001", "$label1"))  # rewritten in place: the same size, so the anchor changes and the file is read again
+    await sync(core)
+    assert len(SUBMITTED) == sent and await stored(core) == kept
+
+
+async def test_mail_recorded_by_1_0_0_is_not_handed_over_again(core: Core, root: Path) -> None:
+    old = mail(1, status="0001")
+    write(root / "Inbox", framed(old))
+    provider = core.host.get("provider", "local")
+    await provider._saw(reader.digest(old))  # what 0.2.0 recorded: the hash of every byte
+    await sync(core)
+    assert "Message 1" not in await subjects(core)
+    write(root / "Inbox", framed(mail(1, status="0005")))  # and from now on a flag change is not new mail either
+    await sync(core)
+    assert "Message 1" not in await subjects(core)
+
+
 async def test_a_file_cut_shorter_than_the_cursor_is_read_again(core: Core, root: Path) -> None:
     write(root / "Inbox", framed(mail(1), mail(2), mail(6, body="x" * 5000)))
     await sync(core)
@@ -279,6 +305,19 @@ def test_expunged_reads_only_the_header() -> None:
     assert reader.expunged(b"X-Mozilla-Status: 0008\nSubject: a\n\nbody")
     assert not reader.expunged(b"Subject: a\n\nX-Mozilla-Status: 0008\n")  # in the body: not a flag
     assert not reader.expunged(b"X-Mozilla-Status: zz\n\nbody") and not reader.expunged(b"Subject: a\n\nb")
+
+
+@pytest.mark.parametrize("nl", [b"\n", b"\r\n"])
+def test_identity_ignores_only_thunderbirds_own_headers(nl: bytes) -> None:
+    def msg(*head: bytes, body: bytes = b"body") -> bytes:
+        return nl.join((*head, b"", body, b""))
+
+    plain = reader.identity(msg(b"Subject: a"))
+    assert reader.identity(msg(b"X-Mozilla-Status: 0001", b"X-Mozilla-Status2: 00000000", b"Subject: a", b"X-Mozilla-Keys: $label1   ")) == plain
+    assert plain == reader.digest(msg(b"Subject: a"))  # mail with none of them keeps the digest it had
+    assert reader.identity(msg(b"Subject: b")) != plain
+    in_body = [reader.identity(msg(b"Subject: a", body=b"X-Mozilla-Status: " + n)) for n in (b"0000", b"0001")]
+    assert in_body[0] != in_body[1]  # in the body it is text, not a flag
 
 
 def test_the_config_has_a_path_and_nothing_else_unknown() -> None:

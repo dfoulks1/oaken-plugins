@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **mbox** (`provider.mbox` 0.2.1): a message read, flagged or tagged in Thunderbird is no longer submitted again when its folder is reread.
+  The digest that recognises a message included the `X-Mozilla-Status`, `X-Mozilla-Status2` and `X-Mozilla-Keys` headers, which Thunderbird
+  rewrites in place, so mail without a Message-ID was stored twice. Records kept by 0.2.0 are still recognised.
+
 ## 1.0.0
 
 The first release of oaken-plugins, for oaken-core 1.0.0 or later in 1.x (`requires_core = ">=1.0.0,<2"`). Each plugin carries its own version.

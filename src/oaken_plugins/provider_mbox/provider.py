@@ -3,7 +3,8 @@
 message to Intake.
 
 Each message goes in as raw RFC 822 bytes (base64 in JSON, so 8-bit headers and bodies are not altered) with ``format = "rfc822"`` and a key
-that names the instance, the folder and the sha256 of the message, so Intake splits it, a dedupe triager drops a repeat and the ``mail``
+that names the instance, the folder and the sha256 of the message (without Thunderbird's status and tag headers, which change when it is
+read or tagged), so Intake splits it, a dedupe triager drops a repeat and the ``mail``
 ingestor stores it. Nothing here parses mail beyond finding where each message starts, and nothing is ever written to the files.
 
 The cursor is per folder: a byte offset and a hash of the bytes just before it. An mbox only grows until the mail client compacts it
@@ -88,7 +89,7 @@ class MboxProvider(BaseTemplatePlugin, BaseProvider):
 
     api_version = 1  # the plugin API this was written against (core's PLUGIN_API_VERSION)
     requires_core = ">=1.0.0,<2"  # the oaken-core versions it works with
-    version: ClassVar[str] = "0.2.0"  # 0.2.0: ported to oaken-core's plugin API from the 0.1.0 plugin for oaken-mail's older API
+    version: ClassVar[str] = "0.2.1"  # 0.2.0: ported to oaken-core's plugin API from the 0.1.0 plugin for oaken-mail's older API
     tags: ClassVar[tuple[str, ...]] = ("mail",)
     icon: ClassVar[str] = "bi-archive"
     config_model = MboxConfig
@@ -226,8 +227,12 @@ class MboxProvider(BaseTemplatePlugin, BaseProvider):
                     elif m.expunged:
                         gone += 1
                     elif m.data.strip():
-                        digest = reader.digest(m.data)
-                        if not await self._seen(digest):
+                        digest, whole = reader.identity(m.data), reader.digest(m.data)
+                        if await self._seen(digest):
+                            pass
+                        elif whole != digest and await self._seen(whole):  # recorded by 0.2.0, which hashed every byte
+                            await self._saw(digest)
+                        else:
                             await self.submit({"base64": base64.b64encode(m.data).decode()}, source=f"mbox:{name}", key=f"mbox:{name}:{folder}:sha256:{digest}",
                                               format="rfc822", labels={"confidential": "true"} if cfg.confidential else None)  # fmt: skip
                             await self._saw(digest)

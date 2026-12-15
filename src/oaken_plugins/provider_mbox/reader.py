@@ -20,6 +20,8 @@ MOZ_EXPUNGED = 0x0008  # Thunderbird's nsMsgMessageFlags::Expunged: deleted, not
 NOT_MAIL = {".msf", ".dat", ".json", ".sqlite", ".html", ".htm", ".txt", ".js", ".log", ".bak", ".db", ".wal", ".mab", ".rdf", ".xml", ".ini"}
 TRASH_JUNK = {"trash", "deleted items", "deleted messages", "deleted", "junk", "spam", "junk e-mail", "junk email", "bulk mail"}
 _STATUS = re.compile(rb"^x-mozilla-status:[ \t]*([0-9a-f]{1,8})[ \t]*\r?$", re.IGNORECASE | re.MULTILINE)
+# What Thunderbird rewrites in place when a message is read, flagged or tagged: its own notes about the message, not part of it.
+_MOZ_HEADERS = re.compile(rb"^x-mozilla-(?:status2?|keys):[^\n]*\n", re.IGNORECASE | re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -35,10 +37,15 @@ class Message:
         return expunged(self.data)
 
 
+def _head_end(data: bytes) -> int:
+    """Where the header ends: just after the line break of its last line."""
+    ends = [i + len(nl) for nl in (b"\n", b"\r\n") if (i := data.find(nl + nl)) != -1]
+    return min(ends) if ends else len(data)
+
+
 def expunged(data: bytes) -> bool:
     """Whether Thunderbird's ``X-Mozilla-Status`` header marks the message deleted. Mail from anything else has no such header."""
-    cut = [i for i in (data.find(b"\n\n"), data.find(b"\r\n\r\n")) if i != -1]
-    found = _STATUS.search(data[: min(cut)] if cut else data)
+    found = _STATUS.search(data[: _head_end(data)])
     return bool(found and int(found.group(1), 16) & MOZ_EXPUNGED)
 
 
@@ -130,3 +137,10 @@ def messages(path: Path, start: int, limit: int, max_bytes: int) -> Iterator[Mes
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def identity(data: bytes) -> str:
+    """The digest of the message without Thunderbird's status and tag headers, so reading, flagging or tagging it does not make it
+    another message."""
+    end = _head_end(data)
+    return digest(_MOZ_HEADERS.sub(b"", data[:end]) + data[end:])
